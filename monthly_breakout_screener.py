@@ -406,11 +406,27 @@ def save_52w_state(lows_df: pd.DataFrame, state_path: Path):
     print(f"[INFO] 52W state saved to {state_path.resolve()} ({len(lows_df)} rows)")
 
 
+def wilder_atr(daily: pd.DataFrame, period: int = 14):
+    """ATR(period) on daily candles, Wilder smoothing (same as Kite/TradingView):
+    TR = max(H-L, |H-prevClose|, |L-prevClose|); first ATR = average of the first
+    `period` TRs, then ATR = (prevATR * (period-1) + TR) / period. None if too short."""
+    d = daily.dropna(subset=["High", "Low", "Close"])
+    if len(d) < period + 1:
+        return None
+    prev_close = d["Close"].shift(1)
+    tr = pd.concat([d["High"] - d["Low"], (d["High"] - prev_close).abs(),
+                    (d["Low"] - prev_close).abs()], axis=1).max(axis=1)
+    atr = float(tr.iloc[:period].mean())
+    for v in tr.iloc[period:]:
+        atr = (atr * (period - 1) + float(v)) / period
+    return round(atr, 2)
+
+
 def fetch_monthly_and_today(symbol: str, retries: int = 2, pause: float = 0.5):
     """
-    Returns a dict with the previous COMPLETED calendar month's high/low
-    and the latest available session's high/low/close for `symbol`
-    (NSE), or None if data could not be fetched.
+    Returns a dict with the previous COMPLETED calendar month's high/low,
+    the latest available session's high/low/close and the daily ATR(14)
+    for `symbol` (NSE), or None if data could not be fetched.
     """
     ticker = f"{symbol}.NS"
     for attempt in range(retries + 1):
@@ -444,6 +460,7 @@ def fetch_monthly_and_today(symbol: str, retries: int = 2, pause: float = 0.5):
                 "Latest_High": round(float(latest_day["High"]), 2),
                 "Latest_Low": round(float(latest_day["Low"]), 2),
                 "LTP": round(float(latest_day["Close"]), 2),
+                "ATR_14": wilder_atr(daily),
             }
         except Exception as exc:  # noqa: BLE001
             if attempt < retries:
@@ -485,6 +502,7 @@ def build_screener_table(symbols):
                 "Broke_Month_Low": "YES" if broke_low else "",
                 "%_From_Month_High": pct_from_high,
                 "%_From_Month_Low": pct_from_low,
+                "ATR_14": data["ATR_14"],
                 "Session_Date": data["Latest_Date"],
             }
         )
@@ -721,6 +739,28 @@ def save_ha_fno_signals(ha_signals, path: Path):
                              [c for c in HA_FNO_SIGNAL_COLS if c in ha_signals]]
     out.to_csv(path, index=False)
     print(f"[INFO] {len(out)} F&O HA signals saved to {path.resolve()}")
+
+
+MB_FNO_SIGNAL_COLS = ["Symbol", "Close", "Today_High", "Today_Low", "Prev_Month",
+                      "Prev_Month_High", "Prev_Month_Low", "ATR_14", "Session_Date"]
+
+
+def save_mb_fno_signals(full_df, path: Path):
+    """Stocks whose session High touched the previous month's high (High >= PMH)
+    or whose Low touched the previous month's low (Low <= PML) -> CSV that
+    trader/monthly_ato_trader.py reads at 5:30 pm to create the entry ATOs.
+    Written every run, even when empty, so a stale file is never re-used."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if full_df is None or full_df.empty:
+        out = pd.DataFrame(columns=MB_FNO_SIGNAL_COLS)
+    else:
+        touched = ((full_df["Today_High"] >= full_df["Prev_Month_High"])
+                   | (full_df["Today_Low"] <= full_df["Prev_Month_Low"]))
+        out = (full_df.loc[touched]
+               .rename(columns={"LTP": "Close"})[MB_FNO_SIGNAL_COLS]
+               .sort_values("Symbol"))
+    out.to_csv(path, index=False)
+    print(f"[INFO] {len(out)} monthly-breakout F&O signals saved to {path.resolve()}")
 
 
 def split_52w_by_fno(lows_df):
@@ -1066,6 +1106,9 @@ def main():
                         help="Max HA body/range for a doji (default: 0.10)")
     parser.add_argument("--ha-fno-signals-file", default="state/ha_fno_signals.csv",
                         help="CSV of F&O HA signals for the ATO trader (default: %(default)s)")
+    parser.add_argument("--mb-fno-signals-file", default="state/monthly_fno_signals.csv",
+                        help="CSV of PMH/PML touches (with ATR) for the monthly ATO trader "
+                             "(default: %(default)s)")
     parser.add_argument("--ha-min-green-body", type=float, default=0.20,
                         help="Min HA body/range for GREEN; thinner = DOJI (default: 0.20)")
     parser.add_argument("--ha-max-from-low", type=float, default=3.0,
@@ -1083,6 +1126,11 @@ def main():
     if full_df.empty:
         print("No data could be fetched for any symbol.", file=sys.stderr)
         sys.exit(1)
+
+    try:  # never blocks the breakout email
+        save_mb_fno_signals(full_df, Path(args.mb_fno_signals_file))
+    except Exception as exc:  # noqa: BLE001
+        print(f"[WARN] Could not save monthly-breakout signals: {exc}", file=sys.stderr)
 
     state_path = Path(args.state_file)
     prev_high, prev_low, had_state = load_previous_breakouts(state_path)

@@ -10,3 +10,12 @@ REPO=/home/ubuntu/monthly_breakout_stocks
 
 # Entry ATOs are NOT auto-deleted; they stay open until they trigger.
 # To clear untriggered ones manually:  $REPO/trader/run.sh expire
+
+# ---- Monthly breakout (PMH/PML) ATO trader — trader/monthly_ato_trader.py
+# 17:32 Mon-Fri — entry ATOs from today's PMH/PML touches (2 min after HA52 to avoid overlap)
+32 17 * * 1-5  $REPO/trader/run_monthly.sh place
+# Every 5 min, 09:02-15:57 — exits after a fill, tidy closed trades
+2-59/5 9-15 * * 1-5  $REPO/trader/run_monthly.sh manage
+# 2 trading days before a contract's expiry: morning warning, 15:00 clean-up (no-op otherwise)
+5 9 * * 1-5   $REPO/trader/run_monthly.sh expiry-warn
+0 15 * * 1-5  $REPO/trader/run_monthly.sh expiry-close

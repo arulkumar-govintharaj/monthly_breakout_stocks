@@ -67,6 +67,44 @@ KEI: LTP 3900.0 already >= entry trigger 3819.65 (close 2026-11-24 3800.6 + 0.5%
 There is **no position cap**: every F&O signal gets an ATO. If margin runs
 out, Zerodha rejects that order and you get an email.
 
+## Monthly breakout ATO trader (`monthly_ato_trader.py`)
+
+A second strategy on the same server, login and `.env`. The 5 pm scan writes
+`state/monthly_fno_signals.csv`: F&O stocks whose High touched the previous
+month's high (PMH) or whose Low touched the previous month's low (PML), with
+the daily **ATR(14)** (Wilder, as on Kite charts).
+
+**Entry ATO** (17:32, alert on the stock's NSE price, order 1 lot futures, NRML, MARKET):
+
+| Today's candle | Entry |
+|---|---|
+| Closed above PMH | **BUY** when LTP ≤ PMH − 0.3% (pullback) |
+| Touched PMH, closed below | **BUY** when LTP ≥ PMH (re-break) |
+| Closed below PML | **SELL** when LTP ≥ PML + 0.3% (pullback) |
+| Touched PML, closed above | **SELL** when LTP ≤ PML (re-break) |
+
+- Never modified once placed. No new ATO for a stock with an untriggered
+  entry ATO or open position from this script, an open HA52 trade, or any
+  futures you hold. A stock touching both PMH and PML the same day is skipped.
+- **Risk cap:** ATR × quantity must be ≤ `MB_MAX_RISK` (₹14,500). Otherwise no
+  ATO, the stock is listed in the 5:30 pm email, and it is re-checked next day.
+- Contract: same rule as HA52 (next month; month after in the last 2 days).
+
+**Exits** (after the fill, on the stock price; ATR from the placement day):
+stop-loss entry ∓ 1 × ATR, target entry ± 2 × ATR. If the price is already past
+the stop when the fill is seen, the position is squared off at market.
+
+**Expiry:** 2 trading days before the trade's own contract expires — 09:05
+email listing its pending entry ATOs and open positions; at 15:00 whatever is
+still pending is deleted and still-open positions are squared off at market.
+
+```bash
+trader/run_monthly.sh place --dry-run --no-pull     # preview
+trader/run_monthly.sh status
+```
+
+State: `~/.ha_trader/monthly_trades.json`; logs: `~/.ha_trader/logs/monthly-YYYY-MM.log`.
+
 ## Why a separate server?
 
 Since **1 April 2026** every API order must come from a **static IP registered
